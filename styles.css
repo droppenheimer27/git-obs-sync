@@ -1,0 +1,51 @@
+.gos-meta,
+.gos-summary {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+}
+.gos-summary {
+  font-variant-numeric: tabular-nums;
+  margin: 1em 0;
+  color: var(--text-normal);
+}
+.gos-list,
+.gos-diff {
+  max-height: 36vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  border-radius: var(--radius-m);
+}
+.gos-row {
+  display: grid;
+  grid-template-columns: 6em 1fr;
+  align-items: baseline;
+  gap: 0.75em;
+  padding: 0.3em 0;
+}
+.gos-row small {
+  color: var(--text-muted);
+}
+.gos-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 1em 0;
+}
+.gos-diff {
+  white-space: pre-wrap;
+  font-size: var(--font-ui-small);
+}
+.gos-add {
+  color: var(--text-success);
+}
+.gos-remove {
+  color: var(--text-error);
+}
+.gos-status {
+  cursor: pointer;
+}

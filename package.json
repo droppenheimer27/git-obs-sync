@@ -1,0 +1,27 @@
+{
+  "name": "git-obs-sync",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "node build.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "npm run typecheck && node build.mjs",
+    "test": "node build.mjs && node --import tsx --test tests/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1",
+    "node-diff3": "4.0.0",
+    "valibot": "1.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "obsidian": "1.16.0",
+    "prettier": "3.10.3",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3"
+  }
+}

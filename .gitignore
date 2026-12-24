@@ -1,0 +1,9 @@
+node_modules/
+main.js
+*.map
+data.json
+coverage/
+dist/
+.DS_Store
+.serena/
+.env*
