@@ -113,6 +113,22 @@ test("authentication errors wait for user action", async (t) => {
   assert.ok(f.pending.due);
 });
 
+test("retrying Sync now within the 30s delay still sends edits", async (t) => {
+  let failed = false;
+  const f = fixture(t, async () => {
+    if (!failed) {
+      failed = true;
+      throw new SyncError("branch moved", 2000);
+    }
+    return done;
+  });
+  f.queue.change();
+  await f.queue.request("sync", true);
+  await f.tick(2000);
+  assert.deepEqual(f.calls, ["sync", "sync"]);
+  assert.equal(f.pending.due, null);
+});
+
 test("manual and scheduled actions serialize, edits made in flight survive", async (t) => {
   let busy = 0,
     peak = 0;

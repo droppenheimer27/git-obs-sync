@@ -35,6 +35,10 @@ const hash = (data: Bytes) =>
 export class MemoryVault implements VaultPort {
   readonly configDir = "settings";
   readonly data = new Map<string, Bytes>();
+  readonly backups = new Map<string, Bytes>();
+  async backup(path: Path, data: Bytes) {
+    this.backups.set(path, data.slice());
+  }
   scans = 0;
   writes = 0;
   skip = new Set<string>();
@@ -95,7 +99,14 @@ export class Api {
   private proposed = new Map<string, string>();
   private version = 0;
   private parent = "";
-  private seq = 0;
+  private cached: { version: number; files: Map<string, string> } | null = null;
+  cacheHead() {
+    this.cached = { version: this.version, files: new Map(this.files) };
+  }
+  replayCache = false;
+  rejectPatch = false;
+  rejectAfterWrite = false;
+  diverged = false;
   requests: HttpRequest[] = [];
   isPrivate = true;
   truncated = false;
@@ -140,10 +151,13 @@ export class Api {
     const prefix = "https://api.github.com/repos/" + repo;
     assert.ok(url.startsWith(prefix));
     assert.equal(headers["Authorization"], "Bearer sample-secret");
-    const path = url.slice(prefix.length);
+    const path = url.slice(prefix.length).replace(/[?&]_fresh=[\d-]+$/, "");
     const json: unknown = body ? JSON.parse(body) : null;
-    const obj = { sha: this.head };
     if (method === "GET") {
+      const cached = this.replayCache ? this.cached : null;
+      const version = cached?.version ?? this.version;
+      const head = version.toString(16).padStart(40, "0");
+      const root = (version + 4096).toString(16).padStart(40, "0");
       if (path === "")
         return reply(200, {
           private: this.isPrivate,
@@ -151,15 +165,39 @@ export class Api {
           default_branch: "main",
         });
       if (path === "/git/ref/heads/main")
-        return this.version ? reply(200, { object: obj }) : reply(409, {});
+        return version ? reply(200, { object: { sha: head } }) : reply(409, {});
       if (path === "/branches?per_page=1") return reply(200, []);
-      if (path === "/git/commits/" + this.head)
-        return reply(200, { tree: { sha: this.tree } });
-      if (path === "/git/trees/" + this.tree + "?recursive=1")
+      if (path === "/commits/main") return reply(200, { sha: this.head });
+      if (path === "/git/commits/" + head)
         return reply(200, {
-          sha: this.tree,
+          sha: head,
+          tree: { sha: root },
+          parents:
+            version <= 1 || this.diverged
+              ? []
+              : [{ sha: (version - 1).toString(16).padStart(40, "0") }],
+        });
+      if (
+        path.startsWith("/compare/") &&
+        path.endsWith("..." + head + "?per_page=1")
+      ) {
+        const from = parseInt(
+          path.slice("/compare/".length, "/compare/".length + 40),
+          16,
+        );
+        return reply(200, {
+          status: this.diverged
+            ? "diverged"
+            : from < version
+              ? "ahead"
+              : "behind",
+        });
+      }
+      if (path === "/git/trees/" + root + "?recursive=1")
+        return reply(200, {
+          sha: root,
           truncated: this.truncated,
-          tree: [...this.files].map(([name, sha]) => ({
+          tree: [...(cached?.files ?? this.files)].map(([name, sha]) => ({
             path: name,
             type: "blob",
             mode: "100644",
@@ -186,7 +224,7 @@ export class Api {
         this.failInit = false;
         throw new Error("response lost");
       }
-      return reply(201, {});
+      return reply(201, { commit: { sha: this.head } });
     }
     if (method === "POST" && path === "/git/blobs")
       return reply(201, { sha: this.upload(this.readData(json)) });
@@ -208,18 +246,22 @@ export class Api {
       const parsed = v.parse(makeCommit, json);
       assert.equal(parsed.tree, "a".repeat(40));
       this.parent = parsed.parents[0] ?? "";
-      this.seq++;
-      return reply(201, { sha: this.seq.toString(16).padStart(40, "c") });
+      return reply(201, {
+        sha: (this.version + 1).toString(16).padStart(40, "0"),
+      });
     }
     if (method === "PATCH" && path === "/git/refs/heads/main") {
       const patch = v.parse(refUpdate, json);
+      if (this.rejectPatch) return reply(422, { message: "Invalid request" });
       if (this.advance) {
         this.advance = false;
+        this.version++; // The competing commit must have a different ID.
         this.edit("race.md", "phone");
       }
       if (this.head !== this.parent) return reply(422, {});
       this.files = this.proposed;
       this.version++;
+      if (this.rejectAfterWrite) return reply(422, {});
       if (this.loseResponse) {
         this.loseResponse = false;
         throw new Error("response lost");
@@ -249,6 +291,7 @@ export function client(api: Api) {
     branch: "main",
     base: new Map(),
     initialized: false,
+    head: null,
     outgoing: [],
   };
   const run = (opts: Partial<Parameters<typeof synchronize>[3]> = {}) =>

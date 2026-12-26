@@ -1,7 +1,7 @@
 {
   "id": "git-obs-sync",
   "name": "Git Obs Sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minAppVersion": "1.11.5",
   "description": "Sync notes and attachments with a private GitHub repository on desktop and mobile.",
   "author": "droppenheimer27",

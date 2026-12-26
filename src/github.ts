@@ -18,6 +18,7 @@ import {
   type Ready,
   type Remote,
   type RepoName,
+  type Revision,
   type Snapshot,
 } from "./model";
 
@@ -40,7 +41,23 @@ const info = v.object({
   default_branch: branchName,
 });
 const reference = v.object({ object });
-const commit = v.object({ tree: object });
+const commit = v.object({ sha: oid, tree: object, parents: v.array(object) });
+const comparison = v.object({
+  status: v.picklist(["ahead", "behind", "identical", "diverged"]),
+});
+let requestId = 0;
+// Obsidian's HTTP cache can replay a branch tip even after our PATCH succeeded.
+// Keep stable URLs for immutable Git objects only.
+function fresh(path: string) {
+  return (
+    path +
+    (path.includes("?") ? "&" : "?") +
+    "_fresh=" +
+    Date.now() +
+    "-" +
+    ++requestId
+  );
+}
 const tree = v.object({
   sha: oid,
   truncated: v.boolean(),
@@ -146,6 +163,8 @@ export class GitHub implements Remote {
       "X-GitHub-Api-Version": "2022-11-28",
       Authorization: "Bearer " + token,
       "Content-Type": "application/json",
+      "Cache-Control": "no-cache, no-store",
+      Pragma: "no-cache",
     };
     let response: HttpResponse;
     try {
@@ -167,12 +186,25 @@ export class GitHub implements Remote {
     body?: object,
   ): Promise<T> {
     const response = await this.request(body ? "POST" : "GET", path, body);
+    if (response.status === 422 && body) {
+      const step =
+        path === "/git/trees"
+          ? "file list"
+          : path === "/git/blobs"
+            ? "file upload"
+            : "commit";
+      throw new SyncError(
+        "GitHub rejected the " +
+          step +
+          " (422). Local edits kept. Review the files and retry.",
+      );
+    }
     if (response.status < 200 || response.status >= 300)
       throw errorFor(response);
     return parse(schema, response);
   }
   private async verify(): Promise<Identity> {
-    const metadata = await this.json(info, "");
+    const metadata = await this.json(info, fresh(""));
     if (!metadata.private)
       throw new SyncError("Choose a private repository. No files were sent.");
     const next = { id: metadata.id, branch: metadata.default_branch };
@@ -186,18 +218,53 @@ export class GitHub implements Remote {
     this.verified = next;
     return next;
   }
-  async snapshot(): Promise<Snapshot> {
+  private async checkedTree(
+    branch: string,
+    head: Oid,
+    previous?: Revision,
+  ): Promise<Oid> {
+    const current = await this.json(commit, "/git/commits/" + head);
+    if (current.sha !== head) throw new Changed();
+    if (previous === null) {
+      // 0.1.0 stored file IDs only. Cross-check a second endpoint on upgrade.
+      const tip = await this.json(
+        object,
+        fresh("/commits/" + encodePath(branch)),
+      );
+      if (tip.sha !== head) throw new Changed();
+    } else if (
+      previous &&
+      previous !== head &&
+      !current.parents.some((p) => p.sha === previous)
+    ) {
+      const { status } = await this.json(
+        comparison,
+        "/compare/" + previous + "..." + head + "?per_page=1",
+      );
+      if (status === "behind")
+        throw new SyncError(
+          "GitHub returned an older commit. Files kept. Retrying.",
+          5000,
+        );
+      if (status !== "ahead")
+        throw new SyncError(
+          "The branch history changed. Sync stopped to protect local files.",
+        );
+    }
+    return current.tree.sha;
+  }
+  async snapshot(previous?: Revision): Promise<Snapshot> {
     const identity = await this.verify();
     const ref = await this.request(
       "GET",
-      "/git/ref/heads/" + encodePath(identity.branch),
+      fresh("/git/ref/heads/" + encodePath(identity.branch)),
     );
     const result = inventory();
     if (ref.status === 404 || ref.status === 409) {
       // A 404 can also mean missing permissions. Require a successful, empty branch list.
       const branches = await this.json(
         v.array(v.object({ name: v.string() })),
-        "/branches?per_page=1",
+        fresh("/branches?per_page=1"),
       );
       if (branches.length)
         throw new SyncError(
@@ -207,7 +274,7 @@ export class GitHub implements Remote {
     }
     if (ref.status !== 200) throw errorFor(ref);
     const head = parse(reference, ref).object.sha;
-    const root = (await this.json(commit, "/git/commits/" + head)).tree.sha;
+    const root = await this.checkedTree(identity.branch, head, previous);
     const listing = await this.json(
       tree,
       "/git/trees/" + root + "?recursive=1",
@@ -251,7 +318,7 @@ export class GitHub implements Remote {
       );
     return data;
   }
-  async initialize(path: Path, data: Bytes): Promise<void> {
+  async initialize(path: Path, data: Bytes): Promise<Oid> {
     await this.verify();
     const response = await this.request(
       "PUT",
@@ -261,15 +328,23 @@ export class GitHub implements Remote {
         content: this.base64(data),
       },
     );
-    if (response.status === 409 || response.status === 422) throw new Changed();
+    if (response.status === 409 || response.status === 422) {
+      if ((await this.snapshot()).kind === "ready") throw new Changed();
+      throw new SyncError(
+        "GitHub rejected the first upload (" +
+          response.status +
+          "). Check repository permissions and retry.",
+      );
+    }
     if (response.status !== 201) throw errorFor(response);
+    return parse(v.object({ commit: object }), response).commit.sha;
   }
   async publish(
     remote: Ready,
     edits: readonly Edit[],
     read: (path: Path, id: Oid) => Promise<Bytes>,
-  ): Promise<void> {
-    if (!edits.length) return;
+  ): Promise<Oid> {
+    if (!edits.length) return remote.head;
     const target = await this.verify();
     if (remote.id !== target.id || target.branch !== remote.branch)
       throw new SyncError("Repository changed.");
@@ -279,6 +354,7 @@ export class GitHub implements Remote {
     for (const { path, id } of edits) {
       const entry = { path, mode: "100644", type: "blob" } as const;
       if (id === null || existing.has(id)) {
+        if (id && path.toLowerCase().endsWith(".md")) await read(path, id);
         changes.push({ ...entry, sha: id });
         continue;
       }
@@ -304,7 +380,7 @@ export class GitHub implements Remote {
       base_tree: remote.tree,
       tree: changes,
     });
-    if (next.sha === remote.tree) return;
+    if (next.sha === remote.tree) return remote.head;
     const proposed = await this.json(object, "/git/commits", {
       message:
         "Sync " + edits.length + (edits.length === 1 ? " file" : " files"),
@@ -319,12 +395,19 @@ export class GitHub implements Remote {
     if (answer.status === 409 || answer.status === 422) {
       const current = await this.json(
         reference,
-        "/git/ref/heads/" + encodePath(remote.branch),
+        fresh("/git/ref/heads/" + encodePath(remote.branch)),
       );
+      if (current.object.sha === proposed.sha) return proposed.sha;
       if (current.object.sha !== remote.head) throw new Changed();
+      throw new SyncError(
+        "GitHub rejected the branch update (" +
+          answer.status +
+          "). Local edits kept. Check branch rules and retry.",
+      );
     }
     if (answer.status !== 200) throw errorFor(answer);
     if (parse(reference, answer).object.sha !== proposed.sha)
       throw new Changed();
+    return proposed.sha;
   }
 }

@@ -110,7 +110,8 @@ export class SyncQueue {
             : new SyncError(
                 "Could not complete sync. Review settings and retry.",
               );
-        if (mode === "sync") this.due ??= Date.now();
+        // A failed manual send must retry as a send, even inside the debounce window.
+        if (mode === "sync" && start === this.revision) this.due = Date.now();
         this.save();
         this.host.report(failure, manual);
         clearTimeout(this.timer);

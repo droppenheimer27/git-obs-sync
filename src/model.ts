@@ -120,6 +120,7 @@ export interface VaultPort {
   readonly configDir: string;
   scan(): Promise<Inventory>;
   read(path: Path): Promise<Bytes | null>;
+  backup(path: Path, data: Bytes): Promise<void>;
   apply(path: Path, expected: Revision, data: Bytes | null): Promise<void>;
 }
 export type Identity = Readonly<{ id: number; branch: string }>;
@@ -132,14 +133,14 @@ export type Snapshot = Inventory &
 export type Ready = Extract<Snapshot, { kind: "ready" }>;
 export type Edit = { readonly path: Path; readonly id: Revision };
 export interface Remote {
-  snapshot(): Promise<Snapshot>;
+  snapshot(previous?: Revision): Promise<Snapshot>;
   read(id: Oid): Promise<Bytes>;
-  initialize(path: Path, data: Bytes): Promise<void>;
+  initialize(path: Path, data: Bytes): Promise<Oid>;
   publish(
     remote: Ready,
     edits: readonly Edit[],
     read: (path: Path, id: Oid) => Promise<Bytes>,
-  ): Promise<void>;
+  ): Promise<Oid>;
 }
 export interface Conflict {
   readonly path: Path;

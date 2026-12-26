@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as v from "valibot";
-import { Api, asText, client, buffer } from "./fixtures";
+import { Api, asText, client, buffer, repo } from "./fixtures";
 import {
   blobId,
   Changed,
@@ -12,6 +12,7 @@ import {
   skipReason,
 } from "../src/model";
 import { inspect } from "../src/sync";
+import { pack, settings, unpack } from "../src/state";
 import { mergeNote, previewDiff } from "../src/merge";
 
 test("Windows → empty repo → iPhone → Windows preserves paths, binary and hidden files", async () => {
@@ -215,6 +216,131 @@ test("non-fast-forward response restarts from current tree", async () => {
   await pc.run();
   assert.equal(pc.vault.get("race.md"), "phone");
   assert.equal(asText(api.get("a.md")), "b");
+});
+
+test("a stale branch after a successful sync cannot roll back a note or delete a new file", async () => {
+  const api = new Api(),
+    pc = client(api);
+  api.edit("note.md", "previous");
+  await pc.run();
+  api.cacheHead();
+  pc.vault.put("note.md", "previous\nnew paragraph");
+  pc.vault.put("new.md", "new note");
+  await pc.run();
+  const writes = pc.vault.writes;
+  api.replayCache = true;
+  for (const mode of ["pull", "sync"] as const) {
+    await assert.rejects(pc.run({ mode }), /older/);
+    assert.equal(pc.vault.get("note.md"), "previous\nnew paragraph");
+    assert.equal(pc.vault.get("new.md"), "new note");
+    assert.equal(pc.vault.writes, writes);
+  }
+  api.replayCache = false;
+  assert.equal((await pc.run()).pulled, 0);
+});
+
+test("a 422 on an unchanged ref keeps the draft queued and rechecks without cache", async () => {
+  const api = new Api(),
+    pc = client(api);
+  api.edit("a.md", "old");
+  await pc.run();
+  pc.vault.put("a.md", "typed just now");
+  api.rejectPatch = true;
+  await assert.rejects(pc.run(), /branch update.*422/);
+  assert.equal(pc.history.outgoing.length, 1);
+  assert.equal(asText(pc.vault.backups.get("a.md")), "typed just now");
+  const refs = api.requests.filter((r) => r.url.includes("/git/ref/heads/"));
+  assert.equal(new Set(refs.map((r) => r.url)).size, refs.length);
+  assert.ok(
+    refs.every((r) => r.headers["Cache-Control"]?.includes("no-cache")),
+  );
+  api.rejectPatch = false;
+  assert.equal((await pc.run({ mode: "pull" })).pending, 1);
+  assert.equal(pc.vault.get("a.md"), "typed just now");
+  await pc.run();
+  assert.equal(asText(api.get("a.md")), "typed just now");
+});
+
+test("verify the proposed commit when GitHub reports 422 after updating the ref", async () => {
+  const api = new Api(),
+    pc = client(api);
+  api.edit("a.md", "old");
+  await pc.run();
+  pc.vault.put("a.md", "current");
+  api.rejectAfterWrite = true;
+  assert.equal((await pc.run()).sent, 1);
+  assert.equal(pc.history.outgoing.length, 0);
+  assert.equal((await pc.run()).sent, 0);
+  assert.equal(api.count, 2);
+});
+
+test("upgrade checks the live branch even if legacy settings do not have a commit ID", async () => {
+  const api = new Api(),
+    pc = client(api);
+  api.edit("note.md", "older");
+  api.cacheHead();
+  api.edit("note.md", "latest");
+  await pc.run();
+  const saved = pack({
+    repository: repo,
+    secret: "github",
+    history: pc.history,
+  });
+  delete saved.head;
+  const legacy = unpack(v.parse(settings, saved));
+  assert.equal(legacy.history.head, null);
+  pc.history.head = legacy.history.head;
+  api.replayCache = true;
+  await assert.rejects(pc.run(), Changed);
+  assert.equal(pc.vault.get("note.md"), "latest");
+  api.replayCache = false;
+  await pc.run();
+  assert.equal(pc.history.head, api.head);
+});
+
+test("a rewritten branch cannot overwrite or delete notes", async () => {
+  const api = new Api(),
+    pc = client(api);
+  api.edit("note.md", "keep");
+  await pc.run();
+  const head = pc.history.head;
+  api.edit("note.md", null);
+  api.diverged = true;
+  await assert.rejects(pc.run(), /branch history changed/);
+  assert.equal(pc.history.head, head);
+  assert.equal(pc.vault.get("note.md"), "keep");
+});
+
+test("422, retry, then stale pull never reverts the draft, even after restart", async () => {
+  const api = new Api(),
+    pc = client(api);
+  api.edit("note.md", "old");
+  api.cacheHead();
+  await pc.run();
+  pc.vault.put("note.md", "draft");
+  api.advance = true;
+  await assert.rejects(pc.run(), Changed);
+  pc.vault.put("note.md", "draft and one more line");
+  await pc.run();
+  assert.equal(asText(api.get("note.md")), "draft and one more line");
+  const freshClient = client(api);
+  Object.assign(
+    freshClient.history,
+    unpack(
+      v.parse(
+        settings,
+        pack({ repository: repo, secret: "github", history: pc.history }),
+      ),
+    ).history,
+  );
+  freshClient.vault.put("note.md", "draft and one more line");
+  freshClient.vault.put("race.md", "phone");
+  api.replayCache = true;
+  await assert.rejects(freshClient.run({ mode: "pull" }), /older/);
+  assert.equal(freshClient.vault.writes, 0);
+  assert.equal(freshClient.vault.get("note.md"), "draft and one more line");
+  api.replayCache = false;
+  assert.equal((await freshClient.run()).sent, 0);
 });
 
 test("reject partial listings, corrupt downloads and changed previews", async () => {

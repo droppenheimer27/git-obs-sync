@@ -10,6 +10,7 @@ export const settings = v.object({
   id: v.number(),
   branch: branchName,
   initialized: v.boolean(),
+  head: v.optional(v.nullable(oid)),
   outgoing: v.array(v.object({ path: fileName, id: v.nullable(oid) })),
   files: v.array(v.tuple([fileName, oid])),
 });
@@ -25,14 +26,21 @@ export function unpack(saved: Saved): Link {
   return {
     repository,
     secret,
-    history: { id, branch, initialized, base: new Map(files), outgoing },
+    history: {
+      id,
+      branch,
+      initialized,
+      head: saved.head ?? null,
+      base: new Map(files),
+      outgoing,
+    },
   };
 }
 export function pack(link: Link): Saved {
   const {
     repository,
     secret,
-    history: { id, branch, initialized, base, outgoing },
+    history: { id, branch, initialized, head, base, outgoing },
   } = link;
   return {
     version: 1,
@@ -41,6 +49,7 @@ export function pack(link: Link): Saved {
     id,
     branch,
     initialized,
+    head,
     files: [...base],
     outgoing: [...outgoing],
   };

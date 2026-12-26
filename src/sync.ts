@@ -25,6 +25,7 @@ import {
 
 export interface History extends Identity {
   readonly base: Index;
+  head: Revision;
   initialized: boolean;
   outgoing: readonly Edit[];
 }
@@ -93,8 +94,9 @@ export async function inspect(
   vault: VaultPort,
   hub: Remote,
   base: Index = new Map(),
+  previous?: Revision,
 ): Promise<Preview> {
-  const remote = await hub.snapshot();
+  const remote = await hub.snapshot(previous);
   const local = await vault.scan();
   return {
     local,
@@ -150,10 +152,20 @@ export async function synchronize(
   options: RunOptions,
 ): Promise<Result> {
   const { mode, resolution, checkpoint, deleted } = options;
+  const readForUpload = async (path: Path, id: Oid) => {
+    const data = await checkedRead(vault, path, id);
+    await vault.backup(path, data);
+    return data;
+  };
   // Work on a copy. Until a checkpoint succeeds the old comparison base is still valid.
   const base = new Map(history.base);
-  const state: History = { ...history, base, outgoing: [] };
-  const scan = await inspect(vault, hub, base);
+  const state: History = { ...history, base };
+  const scan = await inspect(
+    vault,
+    hub,
+    base,
+    history.initialized ? history.head : undefined,
+  );
   if (options.reviewed && !previewMatches(options.reviewed, scan))
     throw new SyncError("The preview changed. Review the files again.");
   const { local, remote, paths, skipped } = scan;
@@ -187,17 +199,19 @@ export async function synchronize(
       };
     state.outgoing = [{ path: first, id }];
     await checkpoint(state);
-    await hub.initialize(first, await checkedRead(vault, first, id));
+    state.head = await hub.initialize(first, await readForUpload(first, id));
+    state.initialized = true;
+    await checkpoint(state);
     // Re-read even on success. Never infer that an empty branch is safe to overwrite.
-    const next = await synchronize(
-      vault,
-      hub,
-      { ...state, initialized: true },
-      { mode, deleted, checkpoint },
-    );
+    const next = await synchronize(vault, hub, state, {
+      mode,
+      deleted,
+      checkpoint,
+    });
     return { ...next, sent: next.sent + 1 };
   }
   state.initialized = true;
+  state.head = remote.head;
   // A branch update may have succeeded even if the device never got the response.
   // Compare against the attempted bytes, not a local file the user could have reverted.
   const uncertain = new Set<Path>();
@@ -288,9 +302,7 @@ export async function synchronize(
   state.outgoing = mode === "sync" ? [...unresolved, ...edits] : unresolved;
   await checkpoint(state);
   if (mode === "sync" && edits.length) {
-    await hub.publish(remote, edits, (path, id) =>
-      checkedRead(vault, path, id),
-    );
+    state.head = await hub.publish(remote, edits, readForUpload);
     // These are the exact revisions sent. Later edits must survive for the next run.
     for (const edit of edits) remember(base, edit.path, edit.id);
     state.outgoing = unresolved;

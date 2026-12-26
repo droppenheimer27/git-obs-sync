@@ -115,6 +115,11 @@ export default class GitObsSync extends Plugin {
           )
         : [path];
     this.registerEvent(
+      this.app.workspace.on("editor-change", (_, info) => {
+        if (info.file && tracked(info.file.path)) this.queue?.change();
+      }),
+    );
+    this.registerEvent(
       vault.on("modify", (file) => {
         if (tracked(file.path)) this.queue?.change();
       }),
@@ -189,6 +194,7 @@ export default class GitObsSync extends Plugin {
         run: async (mode, deleted, resolution) => {
           this.running = true;
           try {
+            await this.files.flushEditors();
             return await synchronize(this.files, hub, link.history, {
               mode,
               deleted,
@@ -256,6 +262,7 @@ export default class GitObsSync extends Plugin {
           id,
           branch,
           initialized: kind === "ready",
+          head: current.remote.kind === "ready" ? current.remote.head : null,
           base: new Map(),
           outgoing: [],
         },

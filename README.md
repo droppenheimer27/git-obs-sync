@@ -30,6 +30,11 @@ Use Obsidian 1.11.5 or later. Set the token on each device. BRAT needs no notes 
 
 Before switching devices, run **Sync now** and wait for success. iOS may stop a send when you leave the app. Offline edits stay on the device and retry on return.
 
+## Protect your notes
+
+- Sync saves open drafts first. An older or rewritten branch cannot replace your notes. If GitHub rejects an update (422), the plugin checks the branch again and keeps your local edits.
+- Before uploading, replacing or deleting a Markdown note, the plugin keeps a local copy. Find up to 10 copies per note in `.obsidian/git-obs-sync-recovery/`. To restore one, copy it outside the vault first and open it as text.
+
 ## Conflicts and limits
 
 - Independent Markdown edits merge automatically. For overlaps, choose **Use local**, **Use GitHub** or **Keep both**. The last option saves your copy beside the original. Other files sync while you decide.
